@@ -15,7 +15,17 @@ python gosper.py 6 -o gosper_6.svg
 python gosper.py 6 -o gosper_6.gif
 """
 
-def create_gosper_fractal(max_level = 6):
+from argparse import ArgumentParser, ArgumentTypeError
+from io import BytesIO
+from math import atan, cos, sin
+
+
+def create_gosper_fractal(max_level=6):
+    '''
+    Return the description of all recursion levels, from 0 to max_level
+    '''
+    if max_level < 0:
+        raise ValueError('max_level must be zero or positive')
 
     # Segment type and directions for pattern 1
     t1 = 'abbaaab'
@@ -25,18 +35,16 @@ def create_gosper_fractal(max_level = 6):
     t2 = 'abbbaab'
     d2 = [1, 0, 0, 4, 3, 5, 0]
 
-    # Lambda function to determine new directions of generated line segments
-    fAddModulo6 = lambda m, d: [(m + e) % 6 for e in d]
-
     res = {0: {'s': 7.0**0.5, 't': ['a'], 'd': [0]}}
     # Iterate on all level, creating each new level with the previous one
     for level in range(1, max_level + 1):
         res[level] = {'s': res[level - 1]['s'] * (1.0/(7.0**.5)),
                       't': [],
-                      'd' : []}
+                      'd': []}
         for e, d in zip(res[level - 1]['t'], res[level - 1]['d']):
             res[level]['t'].extend(t1 if e == 'a' else t2)
-            res[level]['d'].extend(fAddModulo6(d, d1 if e == 'a' else d2))
+            # New directions are relative to the parent segment direction
+            res[level]['d'].extend((d + i) % 6 for i in (d1 if e == 'a' else d2))
     return res
 
 
@@ -57,94 +65,114 @@ def generate_level(level):
     return x, y
 
 
-def plot_level(max_level = 6, **kwargs):
-    showAllLevel = kwargs.get('showAllLevel', False)
-    filename = kwargs.get('filename', None)
-    grid = kwargs.get('grid', False)
-    tile = kwargs.get('tile', False)
+def _draw_level(max_level=6, showAllLevel=False, grid=False, tile=False):
+    '''
+    create a matplotlib figure of the curve
+    '''
     import matplotlib.pyplot as plt
-    from math import sin, cos, atan
-    fAdd = lambda m, d: [m + e for e in d]
-    fRotateX = lambda c, s, x, y: [c * xx - s * yy for xx, yy in zip(x ,y)]
-    fRotateY = lambda c, s, x, y: [s * xx + c * yy for xx, yy in zip(x, y)]
+
+    def shift(offset, values):
+        return [offset + v for v in values]
+
+    def rotated_level(level):
+        x, y = generate_level(res[level])
+        c, s = cos(level * alpha), sin(level * alpha)
+        return ([c * xx - s * yy for xx, yy in zip(x, y)],
+                [s * xx + c * yy for xx, yy in zip(x, y)])
+
     alpha = atan((3**0.5) / 5.0)
-    _, ax = plt.subplots()
     res = create_gosper_fractal(max_level)
+    fig, ax = plt.subplots()
+    width = 7.0**0.5
     if showAllLevel:
         x_offset = 0.5
         for i in range(max_level, -1, -1):
-            x, y = generate_level(res[i])
-            c, s = cos(i * alpha), sin(i * alpha)
-            xr, yr = fRotateX(c, s, x, y), fRotateY(c, s, x, y)
-            ax.plot(fAdd( (+7.0**0.5 + x_offset) * i, xr), yr,
+            xr, yr = rotated_level(i)
+            ax.plot(shift((width + x_offset) * i, xr), yr,
                     linewidth=0.5, color='C' + str(i))
-        ax.set_aspect(1)
-        plt.axis([-0.5, (+7.0**0.5 + x_offset) * (max_level+1) , -2.5, 1])
+        ax.axis([-0.5, (width + x_offset) * (max_level + 1), -2.5, 1])
     else:
-        x, y = generate_level(res[max_level])
-        c, s = cos(max_level * alpha), sin(max_level * alpha)
-        xr, yr = fRotateX(c, s, x, y), fRotateY(c, s, x, y)
+        xr, yr = rotated_level(max_level)
         if tile:
-            scale = +7.0**0.5
             for i in range(-2, 3):
-                ax.plot(fAdd(i * scale, xr), yr,
+                ax.plot(shift(i * width, xr), yr,
                         linewidth=0.5, color='C' + str(i + 2))
+            height = width * 3**0.5 * 0.5
             for i in range(-2, 2):
-                ax.plot(fAdd(+scale*(i+0.5), xr),
-                        fAdd(+scale*3**0.5*0.5,yr),
-                        linewidth=0.5, color='C' + str(i + 5))
-                ax.plot(fAdd(+scale*(i+0.5), xr),
-                        fAdd(-scale*3**0.5*0.5,yr),
-                        linewidth=0.5, color='C' + str(i + 5))
-
-            plt.axis([-0.5-2*7.0**0.5, +3*7.0**0.5+0.5 , -5.0, 3.0])
+                for dy in (height, -height):
+                    ax.plot(shift(width * (i + 0.5), xr), shift(dy, yr),
+                            linewidth=0.5, color='C' + str(i + 5))
+            ax.axis([-0.5 - 2 * width, 3 * width + 0.5, -5.0, 3.0])
         else:
             ax.plot(xr, yr, linewidth=0.5, color='k')
-            plt.axis([-0.5, +7.0**0.5+0.5 , -2.5, 1])
-        ax.set_aspect(1)
+            ax.axis([-0.5, width + 0.5, -2.5, 1])
+    ax.set_aspect(1)
     if grid:
         ax.grid(True)
     else:
         ax.axis('off')
+    return fig
+
+
+def plot_level(max_level=6, showAllLevel=False, filename=None,
+               grid=False, tile=False):
+    '''
+    display the curve on screen, or save it if a filename is provided
+    '''
+    import matplotlib.pyplot as plt
+
+    fig = _draw_level(max_level, showAllLevel=showAllLevel,
+                      grid=grid, tile=tile)
     if filename:
-        plt.savefig(filename)
-        plt.close()
+        fig.savefig(filename)
+        plt.close(fig)
     else:
         plt.show()
 
 
-def create_animated_gif(maxRecursionLevel=6, filename='gosper_curve.gif', **kwargs):
-    tile = kwargs.get('tile', False)
-    grid = kwargs.get('grid', False)
-    from subprocess import check_output
-    generateLevel = lambda x: list(range(x)) + [x - i - 2 for i in range(x - 1)]
-    cmd = 'convert -antialias -density 100 -delay 120 '
-    for level in generateLevel(maxRecursionLevel + 1):
-        cfilename = filename + '_' + '{0:03d}'.format(level) + '.png'
-        cmd += cfilename + ' '
-        plot_level(max_level=level, showAllLevel=False,
-                   filename=cfilename, tile=tile, grid=grid)
-    cmd += filename
-    check_output(cmd.split(' '))
+def create_animated_gif(maxRecursionLevel=6, filename='gosper_curve.gif',
+                        grid=False, tile=False):
+    '''
+    create an animation going from level 0 to maxRecursionLevel and back
+    '''
+    import matplotlib.pyplot as plt
+    from PIL import Image
+
+    frames = []
+    for level in range(maxRecursionLevel + 1):
+        fig = _draw_level(level, grid=grid, tile=tile)
+        buffer = BytesIO()
+        fig.savefig(buffer, format='png')
+        plt.close(fig)
+        frames.append(Image.open(buffer).convert('RGB'))
+    frames += frames[-2::-1]
+    frames[0].save(filename, format='GIF', save_all=True,
+                   append_images=frames[1:], duration=1200, loop=0)
 
 
-def main():
-    from argparse import ArgumentParser
+def _recursion_level(value):
+    level = int(value)
+    if level < 0:
+        raise ArgumentTypeError('level must be zero or positive')
+    return level
+
+
+def main(argv=None):
     parser = ArgumentParser(description='Generate a gosper fractal curve')
     pa = parser.add_argument
-    pa('level', type=int,
-        help='number of recursion level. Reasonnable value is 6')
-    pa('-t','--tile', action='store_true',
-        help='boolean used to create a tiling of the generated curve')
+    pa('level', type=_recursion_level,
+       help='number of recursion levels. A reasonable value is 6')
+    pa('-t', '--tile', action='store_true',
+       help='create a tiling of the generated curve')
     pa('-a', '--all', action='store_true',
-        help='boolean used to display all levels (disable when tiling)')
+       help='display all levels (disables tiling)')
     pa('-o', '--output', default=None,
-        help='name of the generated file. If not provided, '
-             + 'result will display on screen')
+       help='name of the generated file (a .gif name creates an animation). '
+            'If not provided, the result is displayed on screen')
     pa('-g', '--grid', action='store_true',
-        help='boolean used to display grid')
-    args = parser.parse_args()
-    if args.output and args.output.lower().endswith('gif'):
+       help='display a grid')
+    args = parser.parse_args(argv)
+    if args.output and args.output.lower().endswith('.gif'):
         create_animated_gif(maxRecursionLevel=args.level,
                             filename=args.output,
                             grid=args.grid,
@@ -157,5 +185,5 @@ def main():
                    tile=args.tile)
 
 
-if __name__=='__main__':
+if __name__ == '__main__':
     main()
